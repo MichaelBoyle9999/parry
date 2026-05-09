@@ -53,8 +53,14 @@ impl Bvh {
         // Compute bins characteristics.
         let k1 = NUM_BINS as Real * (1.0 - BIN_EPSILON) / (bins_range[1] - bins_range[0]);
         let k0 = bins_range[0];
+        // Saturating-cast clamp guards against `bin_id == usize::MAX` when
+        // `k1 * (...)` evaluates to `+Infinity` (e.g. zero-extent centroid AABB
+        // combined with floating-point noise pushing a leaf centre slightly
+        // above `k0`). The `mid == 0 || mid == leaves.len()` fallback below
+        // already handles "every leaf bins into the same slot" cleanly, so
+        // forcing the rightmost bin in the degenerate path is safe.
         for leaf in &*leaves {
-            let bin_id = (k1 * (leaf.center()[bins_axis] - k0)) as usize;
+            let bin_id = ((k1 * (leaf.center()[bins_axis] - k0)) as usize).min(NUM_BINS - 1);
             let bin = &mut bins[bin_id];
             bin.aabb.merge(&leaf.aabb());
             bin.leaf_count += 1;
@@ -102,7 +108,7 @@ impl Bvh {
             // TODO PERF: try with using teh leaves_tmp instead of in-place sorting.
             let bin = |leaves: &mut [BvhNode], id: usize| {
                 let node = &leaves[id];
-                (k1 * (node.center()[bins_axis] - k0)) as usize
+                ((k1 * (node.center()[bins_axis] - k0)) as usize).min(NUM_BINS - 1)
             };
 
             let mut left_id = 0;
