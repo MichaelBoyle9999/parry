@@ -1391,6 +1391,106 @@ impl TriMesh {
         })
     }
 
+    /// Accounts, in this mesh's pseudo-normals, for the triangles of neighbouring meshes that
+    /// continue its surface across its border.
+    ///
+    /// A border edge, one that only a single triangle of this mesh has, otherwise takes that
+    /// triangle's normal alone as its pseudo-normal. With [`TriMeshFlags::FIX_INTERNAL_EDGES`],
+    /// every contact on such an edge is then corrected to that face's normal, and dropped where the
+    /// face doesn't lie under it, even where the surface goes on in a neighbouring mesh, such as
+    /// the next chunk of a terrain split into several meshes.
+    ///
+    /// Each of `neighbors` that shares a border edge with this mesh, its two ends equal to this
+    /// mesh's vertices, adds its normal to that edge's pseudo-normal, and its normal weighted by
+    /// its angle to the pseudo-normal of each border vertex it shares, as if it were part of this
+    /// mesh. Other triangles, and edges this mesh's own triangles share, are left as they are.
+    /// This has no effect on a mesh without pseudo-normals.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # #[cfg(all(feature = "dim3", feature = "f32"))] {
+    /// use parry3d::math::Vector;
+    /// use parry3d::shape::{TriMesh, TriMeshFlags, Triangle};
+    ///
+    /// let left = [Vector::ZERO, Vector::Z, Vector::Y];
+    /// let mut mesh =
+    ///     TriMesh::with_flags(left.to_vec(), vec![[0, 1, 2]], TriMeshFlags::FIX_INTERNAL_EDGES)
+    ///         .unwrap();
+    /// let right = Triangle::new(Vector::ZERO, Vector::Y, Vector::new(1.0, 0.0, 0.0));
+    ///
+    /// mesh.add_border_neighbors(&[right]);
+    ///
+    /// let shared = mesh.pseudo_normals().unwrap().edges_pseudo_normal[0][2];
+    /// assert_eq!(shared, Vector::new(-1.0, 0.0, -1.0));
+    /// # }
+    /// ```
+    #[cfg(feature = "dim3")]
+    pub fn add_border_neighbors(&mut self, neighbors: &[Triangle]) {
+        const EDGES: [(usize, usize); 3] = [(0, 1), (1, 2), (2, 0)];
+
+        let Some(pseudo_normals) = &mut self.pseudo_normals else {
+            return;
+        };
+
+        let mut edges_multiplicity = HashMap::default();
+        for idx in &self.indices {
+            for (a, b) in EDGES {
+                *edges_multiplicity
+                    .entry(SortedPair::new(idx[a], idx[b]))
+                    .or_insert(0u32) += 1;
+            }
+        }
+        let vertex_ids: HashMap<HashablePartialEq<Vector>, u32> = self
+            .vertices
+            .iter()
+            .enumerate()
+            .map(|(id, vertex)| (HashablePartialEq::new(*vertex), id as u32))
+            .collect();
+
+        let mut border_edges_normal: HashMap<SortedPair<u32>, Vector> = HashMap::default();
+        for neighbor in neighbors {
+            let Some(normal) = neighbor.normal() else {
+                continue;
+            };
+            let corners = [neighbor.a, neighbor.b, neighbor.c];
+            let ids =
+                corners.map(|corner| vertex_ids.get(&HashablePartialEq::new(corner)).copied());
+            let mut on_border = [false; 3];
+            for (a, b) in EDGES {
+                let (Some(id_a), Some(id_b)) = (ids[a], ids[b]) else {
+                    continue;
+                };
+                let edge = SortedPair::new(id_a, id_b);
+                if edges_multiplicity.get(&edge) == Some(&1) {
+                    *border_edges_normal.entry(edge).or_insert(Vector::ZERO) += normal;
+                    on_border[a] = true;
+                    on_border[b] = true;
+                }
+            }
+            for (corner, id) in ids.iter().enumerate() {
+                if let (Some(id), true) = (id, on_border[corner]) {
+                    let previous = corners[(corner + 2) % 3];
+                    let next = corners[(corner + 1) % 3];
+                    let angle = (next - corners[corner]).angle(previous - corners[corner]);
+                    pseudo_normals.vertices_pseudo_normal[*id as usize] += normal * angle;
+                }
+            }
+        }
+
+        for (idx, edges_pseudo_normal) in self
+            .indices
+            .iter()
+            .zip(&mut pseudo_normals.edges_pseudo_normal)
+        {
+            for (edge_pseudo_normal, (a, b)) in edges_pseudo_normal.iter_mut().zip(EDGES) {
+                if let Some(normal) = border_edges_normal.get(&SortedPair::new(idx[a], idx[b])) {
+                    *edge_pseudo_normal += *normal;
+                }
+            }
+        }
+    }
+
     fn delete_bad_topology_triangles(&mut self) {
         let mut half_edge_set = HashSet::default();
         let mut deleted_any = false;
