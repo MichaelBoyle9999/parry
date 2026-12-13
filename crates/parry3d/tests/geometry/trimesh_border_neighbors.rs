@@ -97,7 +97,7 @@ fn a_ball_on_a_ridge_split_between_two_meshes_touches_each_straight_up_given_its
 }
 
 #[test]
-fn neighbors_sharing_no_border_edge_leave_the_pseudo_normals_as_they_are() {
+fn a_neighbor_meeting_none_of_the_mesh_s_vertices_leaves_its_pseudo_normals_as_they_are() {
     let mut mesh = flank_mesh(-1.0);
     let before = mesh.pseudo_normals().unwrap().clone();
     let elsewhere = Triangle::new(
@@ -105,15 +105,103 @@ fn neighbors_sharing_no_border_edge_leave_the_pseudo_normals_as_they_are() {
         Vector::new(5.0, 0.0, 1.0),
         Vector::new(6.0, 0.0, 0.0),
     );
+
+    mesh.add_border_neighbors(&[elsewhere]);
+
+    let after = mesh.pseudo_normals().unwrap();
+    assert_eq!(after.edges_pseudo_normal, before.edges_pseudo_normal);
+    assert_eq!(after.vertices_pseudo_normal, before.vertices_pseudo_normal);
+}
+
+#[test]
+fn a_neighbor_along_an_edge_the_mesh_s_own_triangles_share_leaves_that_edge_as_it_is() {
+    let mut mesh = flank_mesh(-1.0);
+    let before = mesh.pseudo_normals().unwrap().clone();
     let along_the_internal_edge = Triangle::new(
         ridge_end(-RIDGE_HALF_LENGTH),
         foot(-SLOPE_RUN, RIDGE_HALF_LENGTH),
         Vector::new(-1.0, 1.0, 0.0),
     );
 
-    mesh.add_border_neighbors(&[elsewhere, along_the_internal_edge]);
+    mesh.add_border_neighbors(&[along_the_internal_edge]);
 
-    let after = mesh.pseudo_normals().unwrap();
-    assert_eq!(after.edges_pseudo_normal, before.edges_pseudo_normal);
-    assert_eq!(after.vertices_pseudo_normal, before.vertices_pseudo_normal);
+    assert_eq!(
+        mesh.pseudo_normals().unwrap().edges_pseudo_normal,
+        before.edges_pseudo_normal
+    );
+}
+
+const SURFACE_CELLS: u32 = 4;
+
+fn surface_vertex(x: u32, z: u32) -> Vector {
+    let (x, z) = (x as f32, z as f32);
+    Vector::new(x, 0.3 * x * x - 0.2 * z + 0.1 * x * z, z)
+}
+
+/// The triangles of the cells from `first_x` up to `end_x` across a bumpy grid surface, wound
+/// upward and split along each cell's diagonal.
+fn surface_triangles(first_x: u32, end_x: u32) -> Vec<Triangle> {
+    (0..SURFACE_CELLS)
+        .flat_map(|z| (first_x..end_x).map(move |x| (x, z)))
+        .flat_map(|(x, z)| {
+            let corner = |dx, dz| surface_vertex(x + dx, z + dz);
+            [
+                Triangle::new(corner(0, 0), corner(0, 1), corner(1, 1)),
+                Triangle::new(corner(0, 0), corner(1, 1), corner(1, 0)),
+            ]
+        })
+        .collect()
+}
+
+fn mesh_of(triangles: &[Triangle]) -> TriMesh {
+    let vertices = triangles
+        .iter()
+        .flat_map(|triangle| [triangle.a, triangle.b, triangle.c])
+        .collect();
+    let indices = (0..triangles.len() as u32)
+        .map(|i| [3 * i, 3 * i + 1, 3 * i + 2])
+        .collect();
+    TriMesh::with_flags(vertices, indices, TriMeshFlags::FIX_INTERNAL_EDGES).unwrap()
+}
+
+fn vertex_pseudo_normal_at(mesh: &TriMesh, vertex: Vector) -> Vector {
+    let id = mesh.vertices().iter().position(|v| *v == vertex).unwrap();
+    mesh.pseudo_normals().unwrap().vertices_pseudo_normal[id].normalize()
+}
+
+#[test]
+fn a_mesh_given_its_neighbors_takes_the_pseudo_normals_of_the_whole_surface() {
+    let split = SURFACE_CELLS / 2;
+    let (left, right) = (
+        surface_triangles(0, split),
+        surface_triangles(split, SURFACE_CELLS),
+    );
+    let whole = mesh_of(&[left.as_slice(), right.as_slice()].concat());
+    let mut piece = mesh_of(&left);
+
+    piece.add_border_neighbors(&right);
+
+    let piece_edges = &piece.pseudo_normals().unwrap().edges_pseudo_normal;
+    let whole_edges = &whole.pseudo_normals().unwrap().edges_pseudo_normal;
+    for (i, (piece_edges, whole_edges)) in piece_edges.iter().zip(whole_edges).enumerate() {
+        for (piece_edge, whole_edge) in piece_edges.iter().zip(whole_edges) {
+            assert!(
+                (piece_edge.normalize() - whole_edge.normalize()).length() < 1.0e-5,
+                "triangle {i}: {piece_edge:?} vs {whole_edge:?}"
+            );
+        }
+    }
+    for vertex in left
+        .iter()
+        .flat_map(|triangle| [triangle.a, triangle.b, triangle.c])
+    {
+        let (in_piece, in_whole) = (
+            vertex_pseudo_normal_at(&piece, vertex),
+            vertex_pseudo_normal_at(&whole, vertex),
+        );
+        assert!(
+            (in_piece - in_whole).length() < 1.0e-5,
+            "vertex {vertex:?}: {in_piece:?} vs {in_whole:?}"
+        );
+    }
 }

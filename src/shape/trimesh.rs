@@ -1400,11 +1400,13 @@ impl TriMesh {
     /// face doesn't lie under it, even where the surface goes on in a neighbouring mesh, such as
     /// the next chunk of a terrain split into several meshes.
     ///
-    /// Each of `neighbors` that shares a border edge with this mesh, its two ends equal to this
-    /// mesh's vertices, adds its normal to that edge's pseudo-normal, and its normal weighted by
-    /// its angle to the pseudo-normal of each border vertex it shares, as if it were part of this
-    /// mesh. Other triangles, and edges this mesh's own triangles share, are left as they are.
-    /// This has no effect on a mesh without pseudo-normals.
+    /// Each of `neighbors` counts as if it were part of this mesh, wound the same way, wherever it
+    /// meets this mesh's border: it adds its normal to the pseudo-normal of each border edge it
+    /// shares, both ends equal to this mesh's vertices, and its normal weighted by its angle at
+    /// each border vertex it shares to that vertex's pseudo-normal. Edges and vertices this
+    /// mesh's own triangles surround are left as they are. Recomputing the pseudo-normals, as
+    /// changing the flags or merging vertices does, forgets the neighbours. This has no effect on
+    /// a mesh without pseudo-normals.
     ///
     /// # Example
     ///
@@ -1448,15 +1450,26 @@ impl TriMesh {
             .map(|(id, vertex)| (HashablePartialEq::new(*vertex), id as u32))
             .collect();
 
+        let mut on_border = vec![false; self.vertices.len()];
+        for (edge, multiplicity) in &edges_multiplicity {
+            if *multiplicity == 1 {
+                on_border[edge.0 as usize] = true;
+                on_border[edge.1 as usize] = true;
+            }
+        }
+
         let mut border_edges_normal: HashMap<SortedPair<u32>, Vector> = HashMap::default();
         for neighbor in neighbors {
             let Some(normal) = neighbor.normal() else {
                 continue;
             };
             let corners = [neighbor.a, neighbor.b, neighbor.c];
-            let ids =
-                corners.map(|corner| vertex_ids.get(&HashablePartialEq::new(corner)).copied());
-            let mut on_border = [false; 3];
+            let ids = corners.map(|corner| {
+                vertex_ids
+                    .get(&HashablePartialEq::new(corner))
+                    .copied()
+                    .filter(|id| on_border[*id as usize])
+            });
             for (a, b) in EDGES {
                 let (Some(id_a), Some(id_b)) = (ids[a], ids[b]) else {
                     continue;
@@ -1464,12 +1477,10 @@ impl TriMesh {
                 let edge = SortedPair::new(id_a, id_b);
                 if edges_multiplicity.get(&edge) == Some(&1) {
                     *border_edges_normal.entry(edge).or_insert(Vector::ZERO) += normal;
-                    on_border[a] = true;
-                    on_border[b] = true;
                 }
             }
             for (corner, id) in ids.iter().enumerate() {
-                if let (Some(id), true) = (id, on_border[corner]) {
+                if let Some(id) = id {
                     let previous = corners[(corner + 2) % 3];
                     let next = corners[(corner + 1) % 3];
                     let angle = (next - corners[corner]).angle(previous - corners[corner]);
